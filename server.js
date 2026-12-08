@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS chat_groups(id SERIAL PRIMARY KEY,name TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS group_members(group_id INTEGER NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,joined_at TIMESTAMPTZ DEFAULT NOW(),PRIMARY KEY(group_id,user_id));
 CREATE TABLE IF NOT EXISTS group_messages(id BIGSERIAL PRIMARY KEY,group_id INTEGER NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,author_id INTEGER REFERENCES users(id) ON DELETE SET NULL,body TEXT NOT NULL CHECK(length(body) BETWEEN 1 AND 2000),created_at TIMESTAMPTZ DEFAULT NOW());
 CREATE TABLE IF NOT EXISTS voice_signals(id BIGSERIAL PRIMARY KEY,group_id INTEGER NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,from_user INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,to_user INTEGER REFERENCES users(id) ON DELETE CASCADE,signal JSONB NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW());
+CREATE TABLE IF NOT EXISTS voice_presence(group_id INTEGER NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),PRIMARY KEY(group_id,user_id));
 CREATE INDEX IF NOT EXISTS voice_signals_group_id_idx ON voice_signals(group_id,id);
 DELETE FROM articles;
 INSERT INTO chat_channels(name,description) VALUES('allgemein','Alles, was gerade los ist.'),('gaming','Games, Updates und Gaming-Talk.'),('minecraft','Alles rund um Minecraft.') ON CONFLICT(name) DO NOTHING;`)}
@@ -71,6 +72,145 @@ app.get("/chat",login,(req,res)=>chatPage(req,res,req.query.channel));
 app.get("/chat/:id",login,(req,res)=>chatPage(req,res,req.params.id));
 app.get("/chat/:id/messages.json",login,async(req,res)=>{const channel=Number.parseInt(req.params.id,10);if(!Number.isInteger(channel))return res.status(400).json({messages:[]});try{const {rows}=await pool.query("SELECT m.id,m.body,m.created_at,COALESCE(u.username,u.name) AS name FROM chat_messages m LEFT JOIN users u ON u.id=m.author_id WHERE m.channel_id=$1 ORDER BY m.created_at ASC LIMIT 100",[channel]);res.json({messages:rows})}catch(err){res.status(500).json({messages:[]})}});
 app.post("/chat/:id/send",login,async(req,res)=>{const channel=Number.parseInt(req.params.id,10),body=String(req.body?.body||"").trim();if(!Number.isInteger(channel)||body.length<1||body.length>2000){req.session.msg="Nachrichten dürfen nicht leer sein und maximal 2000 Zeichen haben.";return res.redirect("/chat")}try{const exists=await pool.query("SELECT id FROM chat_channels WHERE id=$1",[channel]);if(!exists.rowCount)return res.status(404).send(html("Kanal nicht gefunden","<h1>Kanal nicht gefunden</h1>",req));await pool.query("INSERT INTO chat_messages(channel_id,author_id,body) VALUES($1,$2,$3)",[channel,user(req).id,body])}catch(err){console.error("Nachricht konnte nicht gespeichert werden:",err.message);req.session.msg="Nachricht konnte nicht gesendet werden."}res.redirect("/chat/"+channel)});
+
+app.get("/community",login,async(req,res)=>{
+ const id=user(req).id;
+ const [{rows:friends},{rows:incoming},{rows:groups}]=await Promise.all([
+ pool.query("SELECT u.id,u.username FROM friendships f JOIN users u ON u.id=CASE WHEN f.user_low=$1 THEN f.user_high ELSE f.user_low END WHERE f.user_low=$1 OR f.user_high=$1 ORDER BY u.username",[id]),
+ pool.query("SELECT r.id,u.username FROM friend_requests r JOIN users u ON u.id=r.from_user WHERE r.to_user=$1 AND r.status='pending' ORDER BY r.created_at DESC",[id]),
+ pool.query("SELECT g.id,g.name FROM chat_groups g JOIN group_members gm ON gm.group_id=g.id WHERE gm.user_id=$1 ORDER BY g.created_at DESC",[id])
+ ]);
+ const friendRows=friends.map(x=>'<div class="community-row"><b>@'+e(x.username)+'</b><span>Freund</span></div>').join("")||'<p class="muted">Noch keine Freunde. Suche nach einem Benutzernamen.</p>';
+ const requestRows=incoming.map(x=>'<div class="community-row"><b>@'+e(x.username)+'</b><form method="post" action="/friends/respond/'+x.id+'"><button name="action" value="accept">Annehmen</button><button class="secondary" name="action" value="decline">Ablehnen</button></form></div>').join("")||'<p class="muted">Keine neuen Anfragen.</p>';
+ const groupRows=groups.map(x=>'<a class="community-row group-row" href="/groups/'+x.id+'"><b>'+e(x.name)+'</b><span>Gruppe öffnen →</span></a>').join("")||'<p class="muted">Du bist noch in keiner Gruppe.</p>';
+ const body='<section class="community-head"><p class="eyebrow">DEIN PROFIL</p><h1>@'+e(user(req).username||user(req).name)+'</h1><p>Füge Freunde hinzu und starte private Gruppen.</p></section><div class="community-grid"><section class="panel"><h2>Freunde hinzufügen</h2><form method="post" action="/friends/request"><label>Benutzername<input name="username" minlength="3" maxlength="20" placeholder="Benutzername" required></label><button>Anfrage senden</button></form><h3>Freundschaftsanfragen</h3>'+requestRows+'<h3>Deine Freunde</h3>'+friendRows+'</section><section class="panel"><h2>Eigene Gruppen</h2><form method="post" action="/groups/create"><label>Gruppenname<input name="name" maxlength="40" placeholder="z. B. Gaming-Crew" required></label><button>Gruppe erstellen</button></form><div class="community-list">'+groupRows+'</div></section></div>';
+ send(res,"Freunde & Gruppen",msg(req)+body,req)
+});
+app.post("/friends/request",login,async(req,res)=>{
+ const target=String(req.body?.username||"").trim();
+ try{
+  const found=await pool.query("SELECT id,username FROM users WHERE LOWER(username)=LOWER($1)",[target]);
+  if(!found.rowCount||found.rows[0].id===user(req).id){req.session.msg="Benutzer nicht gefunden oder du kannst dich nicht selbst hinzufügen."}
+  else{
+   const a=Math.min(user(req).id,found.rows[0].id),b=Math.max(user(req).id,found.rows[0].id);
+   const existing=await pool.query("SELECT 1 FROM friendships WHERE user_low=$1 AND user_high=$2",[a,b]);
+   if(existing.rowCount)req.session.msg="Ihr seid bereits befreundet.";
+   else{
+    const prior=await pool.query("SELECT id,status FROM friend_requests WHERE (from_user=$1 AND to_user=$2) OR (from_user=$2 AND to_user=$1) ORDER BY id DESC LIMIT 1",[user(req).id,found.rows[0].id]);
+    if(prior.rowCount&&prior.rows[0].status==="pending")req.session.msg="Es gibt bereits eine offene Freundschaftsanfrage.";
+    else{await pool.query("INSERT INTO friend_requests(from_user,to_user,status) VALUES($1,$2,'pending') ON CONFLICT(from_user,to_user) DO UPDATE SET status='pending',created_at=NOW()",[user(req).id,found.rows[0].id]);req.session.msg="Freundschaftsanfrage an @"+found.rows[0].username+" gesendet."}
+   }
+  }
+ }catch(err){console.error(err);req.session.msg="Anfrage konnte nicht gesendet werden."}
+ res.redirect("/community")
+});
+app.post("/friends/respond/:id",login,async(req,res)=>{
+ const id=Number.parseInt(req.params.id,10),action=String(req.body?.action||"");
+ try{
+  const result=await pool.query("SELECT * FROM friend_requests WHERE id=$1 AND to_user=$2 AND status='pending'",[id,user(req).id]);
+  if(!result.rowCount){req.session.msg="Anfrage nicht gefunden.";return res.redirect("/community")}
+  const r=result.rows[0];
+  if(action==="accept"){const low=Math.min(r.from_user,r.to_user),high=Math.max(r.from_user,r.to_user);await pool.query("INSERT INTO friendships(user_low,user_high) VALUES($1,$2) ON CONFLICT DO NOTHING",[low,high]);await pool.query("UPDATE friend_requests SET status='accepted' WHERE id=$1",[id]);req.session.msg="Freundschaft angenommen."}
+  else{await pool.query("UPDATE friend_requests SET status='declined' WHERE id=$1",[id]);req.session.msg="Anfrage abgelehnt."}
+ }catch(err){console.error(err);req.session.msg="Anfrage konnte nicht bearbeitet werden."}
+ res.redirect("/community")
+});
+app.post("/groups/create",login,async(req,res)=>{
+ const name=String(req.body?.name||"").trim().slice(0,40);
+ if(name.length<2){req.session.msg="Der Gruppenname muss mindestens 2 Zeichen haben.";return res.redirect("/community")}
+ const client=await pool.connect();
+ try{await client.query("BEGIN");const g=await client.query("INSERT INTO chat_groups(name,owner_id) VALUES($1,$2) RETURNING id",[name,user(req).id]);await client.query("INSERT INTO group_members(group_id,user_id) VALUES($1,$2)",[g.rows[0].id,user(req).id]);await client.query("COMMIT");return res.redirect("/groups/"+g.rows[0].id)}
+ catch(err){await client.query("ROLLBACK");console.error(err);req.session.msg="Gruppe konnte nicht erstellt werden."}
+ finally{client.release()}
+ res.redirect("/community")
+});
+app.post("/groups/:id/invite",login,async(req,res)=>{
+ const group=Number.parseInt(req.params.id,10),target=String(req.body?.username||"").trim();
+ try{
+  const member=await pool.query("SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2",[group,user(req).id]);
+  const friend=await pool.query("SELECT u.id FROM users u JOIN friendships f ON (f.user_low=$1 AND f.user_high=u.id) OR (f.user_high=$1 AND f.user_low=u.id) WHERE LOWER(u.username)=LOWER($2)",[user(req).id,target]);
+  if(!member.rowCount||!friend.rowCount){req.session.msg="Du kannst nur Freunde in deine Gruppe einladen."}
+  else{await pool.query("INSERT INTO group_members(group_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING",[group,friend.rows[0].id]);req.session.msg="@"+target+" wurde zur Gruppe eingeladen."}
+ }catch(err){console.error(err);req.session.msg="Einladung fehlgeschlagen."}
+ res.redirect("/groups/"+group)
+});
+app.get("/groups/:id",login,async(req,res)=>{
+ const group=Number.parseInt(req.params.id,10),uid=user(req).id;
+ try{
+  const g=await pool.query("SELECT g.id,g.name,g.owner_id FROM chat_groups g JOIN group_members gm ON gm.group_id=g.id WHERE g.id=$1 AND gm.user_id=$2",[group,uid]);
+  if(!g.rowCount)return res.status(403).send(html("Kein Zugriff","<h1>Diese Gruppe ist privat.</h1><p>Du musst eingeladen werden.</p>",req));
+  const [{rows:messages},{rows:members},{rows:friends}]=await Promise.all([
+   pool.query("SELECT m.id,m.body,m.created_at,COALESCE(u.username,u.name) AS username FROM group_messages m LEFT JOIN users u ON u.id=m.author_id WHERE m.group_id=$1 ORDER BY m.created_at DESC LIMIT 100",[group]),
+   pool.query("SELECT u.id,u.username FROM group_members gm JOIN users u ON u.id=gm.user_id WHERE gm.group_id=$1 ORDER BY u.username",[group]),
+   pool.query("SELECT u.username FROM friendships f JOIN users u ON u.id=CASE WHEN f.user_low=$1 THEN f.user_high ELSE f.user_low END WHERE f.user_low=$1 OR f.user_high=$1 ORDER BY u.username",[uid])
+  ]);
+  const options=friends.map(x=>'<option value="'+e(x.username)+'">@'+e(x.username)+'</option>').join("");
+  const messageRows=messages.reverse().map(m=>'<article class="message"><div class="message-avatar">'+e((m.username||"U").slice(0,1).toUpperCase())+'</div><div class="message-content"><div class="message-meta"><strong>@'+e(m.username||"Nutzer")+'</strong><time>'+new Date(m.created_at).toLocaleString("de-DE",{dateStyle:"short",timeStyle:"short"})+'</time></div><p>'+e(m.body).replace(/\n/g,"<br>")+'</p></div></article>').join("");
+  const memberNames=members.map(x=>'@'+e(x.username)).join(", ");
+  const body='<section class="group-top"><a href="/community">← Freunde & Gruppen</a><h1>'+e(g.rows[0].name)+'</h1><p>Mitglieder: '+memberNames+'</p></section><section class="group-chat"><div class="group-messages" id="group-messages">'+(messageRows||'<p class="empty-chat">Hier ist noch nichts los. Schreib die erste Nachricht.</p>')+'</div><form class="composer" method="post" action="/groups/'+group+'/send"><textarea name="body" rows="1" maxlength="2000" placeholder="Nachricht an die Gruppe" required></textarea><button>Senden</button></form></section><section class="panel"><h2>Freunde einladen</h2>'+(options?'<form method="post" action="/groups/'+group+'/invite"><select name="username">'+options+'</select><button>Einladen</button></form>':'<p class="muted">Füge zuerst Freunde hinzu, um sie einzuladen.</p>')+'</section><section class="panel voice-panel"><h2>Sprachchat</h2><p class="muted">Nur Gruppenmitglieder können teilnehmen. Dein Mikrofon wird erst nach deiner Freigabe aktiviert.</p><div class="voice-controls"><button type="button" id="voice-join">Sprachchat beitreten</button><button type="button" id="voice-mute" class="secondary" disabled>Mikrofon stummschalten</button><button type="button" id="voice-leave" class="danger" disabled>Verlassen</button></div><p id="voice-status" class="muted">Nicht verbunden</p><div id="voice-peers" class="voice-peers"></div></section><script>const groupId='+group+',myId='+uid+',groupBox=document.getElementById("group-messages");async function refreshGroup(){try{const r=await fetch("/groups/"+groupId+"/messages.json");if(!r.ok)return;const d=await r.json();const bottom=groupBox.scrollHeight-groupBox.scrollTop-groupBox.clientHeight<100;groupBox.replaceChildren();for(const m of d.messages){const row=document.createElement("article");row.className="message";const content=document.createElement("div");content.className="message-content";const meta=document.createElement("div");meta.className="message-meta";const name=document.createElement("strong");name.textContent="@"+m.username;const time=document.createElement("time");time.textContent=new Date(m.created_at).toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});meta.append(name,time);const p=document.createElement("p");p.textContent=m.body;content.append(meta,p);row.append(content);groupBox.append(row)}if(bottom)groupBox.scrollTop=groupBox.scrollHeight}catch(e){}}setInterval(refreshGroup,4000);groupBox.scrollTop=groupBox.scrollHeight;
+let localStream=null,voiceTimer=null,signalCursor=0,peerConnections=new Map(),seenPeers=new Set(),muted=false;
+const statusEl=document.getElementById("voice-status"),joinBtn=document.getElementById("voice-join"),muteBtn=document.getElementById("voice-mute"),leaveBtn=document.getElementById("voice-leave"),peerEl=document.getElementById("voice-peers");
+function status(t){statusEl.textContent=t}
+async function postVoice(path,data){return fetch("/groups/"+groupId+"/voice/"+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data||{})})}
+function peer(id){if(peerConnections.has(id))return peerConnections.get(id);const pc=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});localStream.getTracks().forEach(t=>pc.addTrack(t,localStream));pc.onicecandidate=e=>{if(e.candidate)postVoice("signal",{to:id,signal:{type:"candidate",candidate:e.candidate.toJSON()}})};pc.ontrack=e=>{let audio=document.getElementById("remote-audio-"+id);if(!audio){audio=document.createElement("audio");audio.id="remote-audio-"+id;audio.autoplay=true;audio.playsInline=true;peerEl.appendChild(audio)}audio.srcObject=e.streams[0]};pc.onconnectionstatechange=()=>{if(["failed","closed","disconnected"].includes(pc.connectionState))status("Verbindung zu einem Gruppenmitglied unterbrochen")};peerConnections.set(id,pc);return pc}
+async function pollVoice(){if(!localStream)return;try{await postVoice("heartbeat",{});const people=await fetch("/groups/"+groupId+"/voice/people").then(r=>r.json());for(const id of people.ids){if(id===myId||seenPeers.has(id))continue;seenPeers.add(id);if(myId<id){const pc=peer(id);const offer=await pc.createOffer();await pc.setLocalDescription(offer);await postVoice("signal",{to:id,signal:{type:"offer",sdp:pc.localDescription}})}}const r=await fetch("/groups/"+groupId+"/voice/signals?after="+signalCursor);const d=await r.json();for(const item of d.signals){signalCursor=Math.max(signalCursor,item.id);const from=item.from_user;if(from===myId)continue;const sig=item.signal;let pc=peer(from);if(sig.type==="offer"){await pc.setRemoteDescription(sig.sdp);const answer=await pc.createAnswer();await pc.setLocalDescription(answer);await postVoice("signal",{to:from,signal:{type:"answer",sdp:pc.localDescription}})}else if(sig.type==="answer"){if(pc.signalingState==="have-local-offer")await pc.setRemoteDescription(sig.sdp)}else if(sig.type==="candidate"&&sig.candidate){try{await pc.addIceCandidate(sig.candidate)}catch(e){}}else if(sig.type==="leave"){pc.close();peerConnections.delete(from);seenPeers.delete(from);const audio=document.getElementById("remote-audio-"+from);if(audio)audio.remove()}}}catch(e){status("Sprachverbindung wird aufgebaut…")}}
+joinBtn.onclick=async()=>{try{localStream=await navigator.mediaDevices.getUserMedia({audio:true,video:false});joinBtn.disabled=true;muteBtn.disabled=false;leaveBtn.disabled=false;status("Mikrofon aktiv · verbinde mit Gruppenmitgliedern…");await pollVoice();voiceTimer=setInterval(pollVoice,1800)}catch(e){status("Mikrofon nicht freigegeben oder nicht verfügbar.")}};
+muteBtn.onclick=()=>{if(!localStream)return;muted=!muted;localStream.getAudioTracks().forEach(t=>t.enabled=!muted);muteBtn.textContent=muted?"Mikrofon einschalten":"Mikrofon stummschalten"};
+leaveBtn.onclick=async()=>{if(voiceTimer)clearInterval(voiceTimer);await postVoice("leave",{}).catch(()=>{});for(const pc of peerConnections.values())pc.close();peerConnections.clear();seenPeers.clear();document.querySelectorAll("#voice-peers audio").forEach(a=>a.remove());if(localStream)localStream.getTracks().forEach(t=>t.stop());localStream=null;joinBtn.disabled=false;muteBtn.disabled=true;leaveBtn.disabled=true;muted=false;muteBtn.textContent="Mikrofon stummschalten";status("Sprachchat verlassen")};
+</script>';
+  send(res,g.rows[0].name,body,req)
+ }catch(err){console.error("Gruppe laden:",err);res.status(500).send(html("Fehler","<h1>Gruppe konnte nicht geladen werden.</h1>",req))}
+});
+app.post("/groups/:id/send",login,async(req,res)=>{
+ const group=Number.parseInt(req.params.id,10),body=String(req.body?.body||"").trim();
+ const member=await pool.query("SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2",[group,user(req).id]);
+ if(!member.rowCount)return res.status(403).send("Kein Zugriff");
+ if(!body||body.length>2000){req.session.msg="Nachrichten dürfen nicht leer sein und maximal 2000 Zeichen haben.";return res.redirect("/groups/"+group)}
+ await pool.query("INSERT INTO group_messages(group_id,author_id,body) VALUES($1,$2,$3)",[group,user(req).id,body]);
+ res.redirect("/groups/"+group)
+});
+app.get("/groups/:id/messages.json",login,async(req,res)=>{
+ const group=Number.parseInt(req.params.id,10),member=await pool.query("SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2",[group,user(req).id]);
+ if(!member.rowCount)return res.status(403).json({messages:[]});
+ const {rows}=await pool.query("SELECT m.id,m.body,m.created_at,COALESCE(u.username,u.name) AS username FROM group_messages m LEFT JOIN users u ON u.id=m.author_id WHERE m.group_id=$1 ORDER BY m.created_at ASC LIMIT 100",[group]);
+ res.json({messages:rows})
+});
+app.post("/groups/:id/voice/heartbeat",login,async(req,res)=>{
+ const group=Number.parseInt(req.params.id,10),uid=user(req).id;
+ const member=await pool.query("SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2",[group,uid]);
+ if(!member.rowCount)return res.status(403).json({ok:false});
+ await pool.query("INSERT INTO voice_presence(group_id,user_id,last_seen) VALUES($1,$2,NOW()) ON CONFLICT(group_id,user_id) DO UPDATE SET last_seen=NOW()",[group,uid]);
+ res.json({ok:true})
+});
+app.get("/groups/:id/voice/people",login,async(req,res)=>{
+ const group=Number.parseInt(req.params.id,10),uid=user(req).id;
+ const member=await pool.query("SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2",[group,uid]);
+ if(!member.rowCount)return res.status(403).json({ids:[]});
+ const {rows}=await pool.query("SELECT user_id FROM voice_presence WHERE group_id=$1 AND last_seen>NOW()-INTERVAL '12 seconds'",[group]);
+ res.json({ids:rows.map(x=>x.user_id)})
+});
+app.post("/groups/:id/voice/signal",login,async(req,res)=>{
+ const group=Number.parseInt(req.params.id,10),uid=user(req).id,to=Number.parseInt(req.body?.to,10),signal=req.body?.signal;
+ if(!signal||!["offer","answer","candidate","leave"].includes(signal.type)||JSON.stringify(signal).length>12000)return res.status(400).json({ok:false});
+ const members=await pool.query("SELECT user_id FROM group_members WHERE group_id=$1 AND user_id IN ($2,$3)",[group,uid,to]);
+ if(members.rowCount!==2)return res.status(403).json({ok:false});
+ await pool.query("INSERT INTO voice_signals(group_id,from_user,to_user,signal) VALUES($1,$2,$3,$4)",[group,uid,to,JSON.stringify(signal)]);
+ res.json({ok:true})
+});
+app.get("/groups/:id/voice/signals",login,async(req,res)=>{
+ const group=Number.parseInt(req.params.id,10),uid=user(req).id,after=Number.parseInt(req.query.after||"0",10);
+ const member=await pool.query("SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2",[group,uid]);
+ if(!member.rowCount)return res.status(403).json({signals:[]});
+ const {rows}=await pool.query("SELECT id,from_user,signal FROM voice_signals WHERE group_id=$1 AND to_user=$2 AND id>$3 ORDER BY id LIMIT 50",[group,uid,Number.isInteger(after)?after:0]);
+ res.json({signals:rows})
+});
+app.post("/groups/:id/voice/leave",login,async(req,res)=>{
+ const group=Number.parseInt(req.params.id,10),uid=user(req).id;
+ await pool.query("DELETE FROM voice_presence WHERE group_id=$1 AND user_id=$2",[group,uid]);
+ await pool.query("DELETE FROM voice_signals WHERE group_id=$1 AND (from_user=$2 OR to_user=$2)",[group,uid]);
+ res.json({ok:true})
+});
+
 app.get("/operator",login,owner,async(req,res)=>{const [{rows:channels},{rows:members},{rows:logs}]=await Promise.all([pool.query("SELECT id,name,description FROM chat_channels ORDER BY id"),pool.query("SELECT id,name,email,role,verified FROM users ORDER BY created_at"),pool.query("SELECT id,action,target,created_at FROM audit ORDER BY created_at DESC LIMIT 20")]);const channelRows=channels.map(c=>'<div class="manage"><strong># '+e(c.name)+'</strong><span>'+e(c.description)+'</span><form method="post" action="/operator/delete-channel/'+c.id+'" onsubmit="return confirm(\'Kanal und seine Nachrichten löschen?\')"><button class="danger small">Löschen</button></form></div>').join("");const userRows=members.map(u=>'<div class="manage"><div><strong>'+e(u.name)+'</strong><br><small>'+e(u.email)+' · '+e(u.role)+(u.verified?"":" · nicht bestätigt")+'</small></div>'+(u.role==="owner"?"OPERATOR":'<form method="post" action="/admin/role/'+u.id+'"><select name="role"><option value="reader" '+(u.role==="reader"?"selected":"")+' >Mitglied</option><option value="admin" '+(u.role==="admin"?"selected":"")+' >Admin</option></select><button class="small">Speichern</button></form><form method="post" action="/admin/delete-user/'+u.id+'"><label>OP-Schlüssel<input type="password" name="ownerKey" required></label><button class="danger small">Konto löschen</button></form>')+'</div>').join("");send(res,"Operator",msg(req)+'<section class="operator-head"><p class="eyebrow">KONTROLLZENTRUM</p><h1>Operator</h1><p>Verwalte CHATROOM, Kanäle und Mitglieder.</p></section><section class="panel"><h2>Kanal erstellen</h2><form method="post" action="/operator/create-channel" class="inline-form"><label>Kanalname<input name="name" maxlength="32" placeholder="z. B. musik" required></label><label>Beschreibung<input name="description" maxlength="120" placeholder="Worum geht es hier?"></label><button>Kanal erstellen</button></form><h2>Kanäle</h2>'+channelRows+'</section><section class="panel"><h2>Mitglieder verwalten</h2>'+userRows+'</section><section class="panel"><h2>Letzte Aktivitäten</h2>'+logs.map(x=>'<p class="muted">'+e(x.action)+' · '+e(x.target)+' · '+new Date(x.created_at).toLocaleString("de-DE")+'</p>').join("")+'</section>',req)});
 app.post("/operator/create-channel",login,owner,async(req,res)=>{const name=String(req.body?.name||"").trim().toLowerCase().replace(/[^a-z0-9äöü_-]+/g,"-").replace(/^-|-$/g,"").slice(0,32),description=String(req.body?.description||"").trim().slice(0,120);if(!name){req.session.msg="Bitte einen gültigen Kanalnamen eingeben.";return res.redirect("/operator")}try{await pool.query("INSERT INTO chat_channels(name,description) VALUES($1,$2)",[name,description]);await pool.query("INSERT INTO audit(actor_id,action,target) VALUES($1,'Kanal erstellt',$2)",[user(req).id,name]);req.session.msg="Kanal #"+name+" wurde erstellt."}catch(err){req.session.msg=err.code==="23505"?"Diesen Kanal gibt es bereits.":"Kanal konnte nicht erstellt werden."}res.redirect("/operator")});
 app.post("/operator/delete-channel/:id",login,owner,async(req,res)=>{const id=Number.parseInt(req.params.id,10);try{const count=await pool.query("SELECT COUNT(*)::int AS n FROM chat_channels");if(count.rows[0].n<=1){req.session.msg="Mindestens ein Chatkanal muss bestehen bleiben."}else{const result=await pool.query("DELETE FROM chat_channels WHERE id=$1 RETURNING name");req.session.msg=result.rowCount?"Kanal #"+result.rows[0].name+" und seine Nachrichten wurden gelöscht.":"Kanal nicht gefunden."}}catch(err){req.session.msg="Kanal konnte nicht gelöscht werden."}res.redirect("/operator")});
