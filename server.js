@@ -40,7 +40,6 @@ ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS is_whisper BOOLEAN NOT NULL 
 CREATE TABLE IF NOT EXISTS voice_signals(id BIGSERIAL PRIMARY KEY,group_id INTEGER NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,from_user INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,to_user INTEGER REFERENCES users(id) ON DELETE CASCADE,signal JSONB NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW());
 CREATE TABLE IF NOT EXISTS voice_presence(group_id INTEGER NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),PRIMARY KEY(group_id,user_id));
 CREATE INDEX IF NOT EXISTS voice_signals_group_id_idx ON voice_signals(group_id,id);
-DELETE FROM articles;
 DELETE FROM chat_channels WHERE LOWER(name) IN ('allgemein','gaming','minecraft');`);
 if(OWNER) await pool.query("UPDATE users SET name=$1 WHERE LOWER(email)=LOWER($2)",["Lian Jabir",OWNER]);
 }
