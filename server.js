@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS voice_signals(id BIGSERIAL PRIMARY KEY,group_id INTEG
 CREATE TABLE IF NOT EXISTS voice_presence(group_id INTEGER NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),PRIMARY KEY(group_id,user_id));
 CREATE INDEX IF NOT EXISTS voice_signals_group_id_idx ON voice_signals(group_id,id);
 DELETE FROM articles;
-INSERT INTO chat_channels(name,description) VALUES('allgemein','Alles, was gerade los ist.'),('gaming','Games, Updates und Gaming-Talk.'),('minecraft','Alles rund um Minecraft.') ON CONFLICT(name) DO NOTHING;`);
+DELETE FROM chat_channels WHERE LOWER(name) IN ('allgemein','gaming','minecraft');`);
 if(OWNER) await pool.query("UPDATE users SET name=$1 WHERE LOWER(email)=LOWER($2)",["Lian Jabir",OWNER]);
 }
 app.get("/",(req,res)=>res.redirect(user(req)?"/chat":"/login"));
