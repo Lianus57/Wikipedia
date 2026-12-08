@@ -1,0 +1,19 @@
+{
+  "name": "CHATROOM",
+  "short_name": "CHATROOM",
+  "description": "Dein Chat für Freunde, Gruppen und Sprachräume.",
+  "start_url": "/login",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#101522",
+  "theme_color": "#101522",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
