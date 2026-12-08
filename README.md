@@ -1,12 +1,12 @@
-# HENRY WIKI
+# WISSORA
 
-HENRY WIKI ist ein eigenes, deutschsprachiges Wissenslexikon. Besucher können veröffentlichte Artikel lesen und durchsuchen. Schreiben und Verwalten ist nur für freigeschaltete Administratoren möglich.
+WISSORA ist ein eigenes, deutschsprachiges Wissenslexikon. Besucher können veröffentlichte Artikel lesen und durchsuchen. Schreiben und Verwalten ist nur für freigeschaltete Administratoren möglich.
 
 ## Funktionen
 
 - Öffentliche Startseite, Artikelliste und Suche
 - Artikel lesen, erstellen, bearbeiten, veröffentlichen und löschen
-- Registrierung mit Vorname, Nachname und E-Mail-Adresse
+- Registrierung mit automatisch erzeugtem Anzeigenamen und E-Mail-Adresse
 - E-Mail-Bestätigung vor der ersten Anmeldung
 - Rollen: Leser, Admin und Hauptadministrator
 - Nur der Hauptadministrator kann Admin-Rechte vergeben oder entziehen
