@@ -2,6 +2,7 @@ require("dotenv").config();
 const express=require("express"),session=require("express-session"),PgStore=require("connect-pg-simple")(session);
 const {Pool}=require("pg"),bcrypt=require("bcryptjs"),crypto=require("crypto"),nodemailer=require("nodemailer"),helmet=require("helmet");
 const app=express(),pool=new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.NODE_ENV==="production"?{rejectUnauthorized:false}:false});
+app.set("trust proxy",1);
 const PORT=process.env.PORT||3000,BASE=(process.env.BASE_URL||"http://localhost:"+PORT).replace(/\/$/,""),OWNER=(process.env.OWNER_EMAIL||"").trim().toLowerCase(),OWNER_SETUP_KEY=process.env.OWNER_SETUP_KEY||"";
 app.use(helmet({contentSecurityPolicy:false}));app.use(express.urlencoded({extended:false,limit:"30kb"}));app.use(express.static("public"));
 app.use(session({store:new PgStore({pool,createTableIfMissing:true}),secret:process.env.SESSION_SECRET||"dev-only-change-this",resave:false,saveUninitialized:false,cookie:{httpOnly:true,sameSite:"lax",secure:process.env.NODE_ENV==="production",maxAge:7*864e5}}));
