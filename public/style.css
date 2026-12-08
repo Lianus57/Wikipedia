@@ -36,3 +36,5 @@ input,textarea,select{background:#121e30;border-color:#354b68;color:#f2f7ff;bord
 .voice-peers{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
 .voice-peers audio{width:0;height:0}
 @media(max-width:700px){.group-top h1{font-size:24px}.group-messages{max-height:45vh}.voice-controls button{flex:1}}
+
+.voice-participants{display:grid;gap:10px;margin:12px 0}.voice-person{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 14px;background:#1c2638;border:1px solid #34445f;border-radius:12px}.voice-person strong{flex:1;min-width:120px}.voice-person input[type=range]{width:130px;accent-color:#42a5ff}.voice-controls{display:flex;gap:9px;flex-wrap:wrap}.voice-controls button{min-height:42px}@media(max-width:600px){.voice-person{gap:8px}.voice-person input[type=range]{flex:1;min-width:90px}}
