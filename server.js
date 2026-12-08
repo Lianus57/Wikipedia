@@ -36,9 +36,10 @@ CREATE TABLE IF NOT EXISTS group_messages(id BIGSERIAL PRIMARY KEY,group_id INTE
 CREATE TABLE IF NOT EXISTS voice_signals(id BIGSERIAL PRIMARY KEY,group_id INTEGER NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,from_user INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,to_user INTEGER REFERENCES users(id) ON DELETE CASCADE,signal JSONB NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW());
 CREATE TABLE IF NOT EXISTS voice_presence(group_id INTEGER NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),PRIMARY KEY(group_id,user_id));
 CREATE INDEX IF NOT EXISTS voice_signals_group_id_idx ON voice_signals(group_id,id);
-UPDATE users SET name='Lian Jabir' WHERE name='Henry Schneider';
 DELETE FROM articles;
-INSERT INTO chat_channels(name,description) VALUES('allgemein','Alles, was gerade los ist.'),('gaming','Games, Updates und Gaming-Talk.'),('minecraft','Alles rund um Minecraft.') ON CONFLICT(name) DO NOTHING;`)}
+INSERT INTO chat_channels(name,description) VALUES('allgemein','Alles, was gerade los ist.'),('gaming','Games, Updates und Gaming-Talk.'),('minecraft','Alles rund um Minecraft.') ON CONFLICT(name) DO NOTHING;`);
+if(OWNER) await pool.query("UPDATE users SET name=$1 WHERE LOWER(email)=LOWER($2)",["Lian Jabir",OWNER]);
+}
 app.get("/",(req,res)=>res.redirect(user(req)?"/chat":"/login"));
 function registrationPage(req,res,{error="",email=""}={}){const box=error?'<p class="form-error" role="alert">'+e(error)+'</p>':"";send(res,"Registrieren",'<section class="panel narrow"><h1>Konto erstellen</h1>'+box+'<form method="post" action="/register"><label>Benutzername<input name="username" minlength="3" maxlength="20" pattern="[A-Za-z0-9_]+" required placeholder="Dein Benutzername"></label><label>E-Mail<input type="email" name="email" autocomplete="email" value="'+e(email)+'" required maxlength="254"></label><label>Passwort (mind. 12 Zeichen)<input type="password" name="password" autocomplete="new-password" minlength="12" required></label><label>Admin<input type="password" name="ownerKey" autocomplete="off"></label><button type="submit">Konto erstellen</button></form></section>',req)}
 app.get("/register",(req,res)=>registrationPage(req,res));
