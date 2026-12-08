@@ -107,7 +107,8 @@ app.get("/community",login,async(req,res)=>{
  const friendRows=friends.map(x=>'<div class="community-row"><b>@'+e(x.username)+'</b><span>Freund</span></div>').join("")||'<p class="muted">Noch keine Freunde. Suche nach einem Benutzernamen.</p>';
  const requestRows=incoming.map(x=>'<div class="community-row"><b>@'+e(x.username)+'</b><form method="post" action="/friends/respond/'+x.id+'"><button name="action" value="accept">Annehmen</button><button class="secondary" name="action" value="decline">Ablehnen</button></form></div>').join("")||'<p class="muted">Keine neuen Anfragen.</p>';
  const groupRows=groups.map(x=>'<a class="group-card" href="/groups/'+x.id+'"><span class="group-card-icon">#</span><span class="group-card-info"><b>'+e(x.name)+'</b><small>Private Gruppe</small></span><span class="group-card-arrow">→</span></a>').join("")||'<p class="muted">Du bist noch in keiner Gruppe.</p>';
- const body='<section class="community-head"><p class="eyebrow">DEIN PROFIL</p><h1>@'+e(user(req).username||user(req).name)+'</h1><p>Füge Freunde hinzu und starte private Gruppen.</p></section><div class="community-grid"><section class="panel"><h2>Freunde hinzufügen</h2><form method="post" action="/friends/request"><label>Benutzername<input name="username" minlength="3" maxlength="20" placeholder="Benutzername" required></label><button>Anfrage senden</button></form><h3>Freundschaftsanfragen</h3>'+requestRows+'<h3>Deine Freunde</h3>'+friendRows+'</section><section class="panel"><h2>Eigene Gruppen</h2><div class="community-list group-list">'+groupRows+'</div><div class="create-group"><h3>Neue Gruppe erstellen</h3><form method="post" action="/groups/create"><label>Gruppenname<input name="name" maxlength="40" placeholder="z. B. Gaming-Crew" required></label><button>Gruppe erstellen</button></form></div></section></div>';
+ const createGroup=user(req).role==="owner"?'<div class="create-group"><h3>Neue Gruppe erstellen</h3><form method="post" action="/groups/create"><label>Gruppenname<input name="name" maxlength="40" placeholder="z. B. Gaming-Crew" required></label><button>Gruppe erstellen</button></form></div>':'<p class="muted">Nur der Betreiber kann neue Gruppen erstellen.</p>';
+ const body='<section class="community-head"><p class="eyebrow">DEIN PROFIL</p><h1>@'+e(user(req).username||user(req).name)+'</h1><p>Füge Freunde hinzu und starte private Gruppen.</p></section><div class="community-grid"><section class="panel"><h2>Freunde hinzufügen</h2><form method="post" action="/friends/request"><label>Benutzername<input name="username" minlength="3" maxlength="20" placeholder="Benutzername" required></label><button>Anfrage senden</button></form><h3>Freundschaftsanfragen</h3>'+requestRows+'<h3>Deine Freunde</h3>'+friendRows+'</section><section class="panel"><h2>Eigene Gruppen</h2><div class="community-list group-list">'+groupRows+'</div>'+createGroup+'</section></div>';
  send(res,"Freunde & Gruppen",msg(req)+body,req)
 });
 app.post("/friends/request",login,async(req,res)=>{
@@ -139,7 +140,7 @@ app.post("/friends/respond/:id",login,async(req,res)=>{
  }catch(err){console.error(err);req.session.msg="Anfrage konnte nicht bearbeitet werden."}
  res.redirect("/community")
 });
-app.post("/groups/create",login,async(req,res)=>{
+app.post("/groups/create",login,owner,async(req,res)=>{
  const name=String(req.body?.name||"").trim().slice(0,40);
  if(name.length<2){req.session.msg="Der Gruppenname muss mindestens 2 Zeichen haben.";return res.redirect("/community")}
  const client=await pool.connect();
